@@ -3,7 +3,7 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 
 ## 🚀 Features
 ✅ **Live Audio Recognition** – Uses ACRCloud API to identify songs from recorded audio.  
-✅ **AI-Powered Search** – Utilizes OpenAI to find where the song was used in movies & TV shows.  
+✅ **AI-Powered Search** – Utilizes Claude (via Amazon Bedrock) to find where the song was used in movies & TV shows.  
 ✅ **Google-Enhanced Accuracy** – Integrates Google Search API to improve results.  
 ✅ **Structured Results** – Displays movies (title & year) and TV shows (title, season, episode, year).  
 ✅ **Fully Web-Based** – No need to install anything, just visit the website!  
@@ -16,13 +16,13 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 1. The browser records about 10 seconds of audio and sends it to the backend (`POST /recognize-song`).
 2. The backend identifies the song with ACRCloud. The ACRCloud credentials stay on the server.
 3. The browser sends the song title and artist to `POST /find-that-soundtrack`.
-4. The backend asks OpenAI where the song was used, runs a Google Custom Search, and asks OpenAI to merge both into one list.
+4. The backend asks Claude where the song was used, runs a Google Custom Search, and asks Claude to merge both into one list (skipped when Google returns nothing).
 
 If the Google search fails, the backend logs the error and continues with the AI-only results. The response's `google_results` field shows how many Google results were used (0 means the search failed or found nothing).
 
 ## Model
 
-Both OpenAI calls use `gpt-6-luna`, set in `OPENAI_MODEL` in `back-end/app.py`. It's the cheapest current OpenAI model and OpenAI's recommended replacement for the retired GPT-4 family. If OpenAI retires it, change that one constant (see OpenAI's deprecations page).
+Both AI calls use Claude Haiku 4.5 on Amazon Bedrock (`us-east-1`), set in `CLAUDE_MODEL_ID` in `back-end/app.py`. It's the cheapest Claude model this AWS account can call. If AWS retires it, change that one constant.
 
 ## Hosting and deployment
 
@@ -43,7 +43,7 @@ Backend (set in the Render web service):
 
 | Variable | Purpose |
 |---|---|
-| `OPENAI_API_KEY` | OpenAI API |
+| `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Amazon Bedrock (the IAM user needs Bedrock invoke access) |
 | `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID` | Google Custom Search |
 | `ACR_CLOUD_ACCESS_KEY`, `ACR_CLOUD_ACCESS_SECRET`, `ACR_CLOUD_HOST` | ACRCloud song recognition |
 | `FLASK_ENV` | Set to `development` locally to allow CORS from `http://localhost:5173` |

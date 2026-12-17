@@ -1,11 +1,12 @@
 import base64
 import hashlib
 import hmac
+import json
 import logging
 import os
 import time
 
-import openai
+import boto3
 import requests
 from dotenv import load_dotenv
 from flask import Flask, request, jsonify
@@ -14,20 +15,21 @@ from googleapiclient.discovery import build
 
 # Load environment variables from .env
 load_dotenv()
-OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 GOOGLE_CSE_API_KEY = os.getenv("GOOGLE_CSE_API_KEY")
 GOOGLE_CSE_ID = os.getenv("GOOGLE_CSE_ID")
 ACR_CLOUD_ACCESS_KEY = os.getenv("ACR_CLOUD_ACCESS_KEY")
 ACR_CLOUD_ACCESS_SECRET = os.getenv("ACR_CLOUD_ACCESS_SECRET")
 ACR_CLOUD_HOST = os.getenv("ACR_CLOUD_HOST")
 
-# Cheapest current OpenAI model (OpenAI's recommended replacement for the retired gpt-4 family).
-OPENAI_MODEL = "gpt-6-luna"
+# Claude Haiku 4.5 on Amazon Bedrock: the cheapest Claude model this AWS account can call.
+BEDROCK_REGION = "us-east-1"
+CLAUDE_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+bedrock = boto3.client("bedrock-runtime", region_name=BEDROCK_REGION)
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("soundtrack_finder")
 
-for name in ("OPENAI_API_KEY", "GOOGLE_CSE_API_KEY", "GOOGLE_CSE_ID",
+for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_CSE_API_KEY", "GOOGLE_CSE_ID",
              "ACR_CLOUD_ACCESS_KEY", "ACR_CLOUD_ACCESS_SECRET", "ACR_CLOUD_HOST"):
     if not os.getenv(name):
         logger.warning("Environment variable %s is not set", name)
@@ -57,6 +59,23 @@ def google_search(query):
         return []
 
 
+def ask_claude(prompt):
+    """Sends one prompt to Claude on Bedrock and returns the reply text."""
+    response = bedrock.invoke_model(
+        modelId=CLAUDE_MODEL_ID,
+        body=json.dumps({
+            "anthropic_version": "bedrock-2023-05-31",
+            "max_tokens": 2000,
+            "temperature": 0.5,
+            "messages": [{"role": "user", "content": prompt}],
+        }),
+        contentType="application/json",
+        accept="application/json",
+    )
+    body = json.loads(response["body"].read())
+    return "".join(block["text"] for block in body["content"] if block["type"] == "text")
+
+
 def ai_find_song_usage(song_title, artist):
     """Uses AI first, then integrates results from Google Search.
 
@@ -69,25 +88,25 @@ def ai_find_song_usage(song_title, artist):
         f"List all movies and TV shows where the song '{song_title}' by {artist} was used in the soundtrack. "
         "For movies, return the title and release year. "
         "For TV shows, return the title, season, and episode number (if available), along with the release year. "
-        "Ensure that only verified sources are used, and do not include unreliable results. "
+        "Only include placements you are confident about. If you know of none, return just the two headings. "
         "Format the output strictly as follows:\n"
         "Movies:\nTitle (Year)\n"
         "TV Shows:\nTitle, SXXEXX (Year)"
         "DO NOT use numbers to order the list, at the beginning of each result"
-        "DO NOT use any type of decorators (periods, dots, hyphens, etc.) at the beginning of each result"
+        "DO NOT use any type of decorators (periods, dots, hyphens, etc.) at the beginning of each result\n"
+        "Respond with only the list, with no introduction or closing remarks."
     )
 
-    client = openai.OpenAI(api_key=OPENAI_API_KEY)
-    ai_response = client.chat.completions.create(
-        model=OPENAI_MODEL,
-        messages=[{"role": "system", "content": ai_prompt}],
-    )
-    ai_results = ai_response.choices[0].message.content if ai_response else ""
+    ai_results = ask_claude(ai_prompt)
 
     # Step 2: Perform Google Search
     search_query = f"Where was the song '{song_title}' by {artist} used in movies and TV shows?"
     search_results = google_search(search_query)
     logger.info("Google search returned %d results", len(search_results))
+
+    # Without Google results there is nothing to merge; use the AI-only list.
+    if not search_results:
+        return ai_results, 0
 
     # Step 3: Merge AI and Google Search Data
     merge_prompt = (
@@ -98,16 +117,12 @@ def ai_find_song_usage(song_title, artist):
         "Ensure that all titles match actual soundtrack placements and are formatted consistently as follows:\n"
         "Movies:\nTitle (Year)\n"
         "TV Shows:\nTitle, SXXEXX (Year)\n"
-        f"Google search results:\n{search_results}"
-    )
-
-    merge_response = client.chat.completions.create(
-        model=OPENAI_MODEL,
-        messages=[{"role": "system", "content": merge_prompt}],
+        f"Google search results:\n{search_results}\n"
+        "Respond with only the merged list, with no introduction or closing remarks."
     )
 
     # Step 4: Return Merged AI Results
-    final_results = merge_response.choices[0].message.content if merge_response else "❌ AI request failed."
+    final_results = ask_claude(merge_prompt)
 
     return final_results, len(search_results)
 
