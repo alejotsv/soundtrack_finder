@@ -1,6 +1,6 @@
-export async function findSoundtrack(songData: { song_title: string; artist: string }) {
-  const API_URL = import.meta.env.VITE_API_URL || "https://soundtrack-finder.onrender.com";
+import { API_URL } from "./apiUrl";
 
+export async function findSoundtrack(songData: { song_title: string; artist: string }) {
   try {
     const response = await fetch(`${API_URL}/find-that-soundtrack`, {
       method: "POST",

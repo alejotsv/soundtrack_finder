@@ -1,8 +1,15 @@
+import base64
+import hashlib
+import hmac
+import logging
 import os
+import time
+
+import openai
+import requests
+from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
-from dotenv import load_dotenv
-import openai
 from googleapiclient.discovery import build
 
 # Load environment variables from .env
@@ -10,28 +17,52 @@ load_dotenv()
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY")
 GOOGLE_CSE_API_KEY = os.getenv("GOOGLE_CSE_API_KEY")
 GOOGLE_CSE_ID = os.getenv("GOOGLE_CSE_ID")
+ACR_CLOUD_ACCESS_KEY = os.getenv("ACR_CLOUD_ACCESS_KEY")
+ACR_CLOUD_ACCESS_SECRET = os.getenv("ACR_CLOUD_ACCESS_SECRET")
+ACR_CLOUD_HOST = os.getenv("ACR_CLOUD_HOST")
+
+# Cheapest current OpenAI model (OpenAI's recommended replacement for the retired gpt-4 family).
+OPENAI_MODEL = "gpt-6-luna"
+
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
+logger = logging.getLogger("soundtrack_finder")
+
+for name in ("OPENAI_API_KEY", "GOOGLE_CSE_API_KEY", "GOOGLE_CSE_ID",
+             "ACR_CLOUD_ACCESS_KEY", "ACR_CLOUD_ACCESS_SECRET", "ACR_CLOUD_HOST"):
+    if not os.getenv(name):
+        logger.warning("Environment variable %s is not set", name)
 
 app = Flask(__name__)
+# Recorded clips are about 10 seconds of audio; reject anything far larger.
+app.config["MAX_CONTENT_LENGTH"] = 5 * 1024 * 1024
 
 if os.getenv("FLASK_ENV") == "development":
     CORS(app, resources={r"/*": {"origins": "http://localhost:5173"}})
 else:
     CORS(app, resources={r"/*": {"origins": "https://soundtrack-finder-v1wk.onrender.com"}})
 
+
 def google_search(query):
-    """Uses Google Custom Search Engine (CSE) to find relevant links."""
+    """Uses Google Custom Search Engine (CSE) to find relevant links.
+
+    Returns an empty list on failure so the AI-only results are still used,
+    but logs the full error so the failure shows up in the server logs.
+    """
     try:
         service = build("customsearch", "v1", developerKey=GOOGLE_CSE_API_KEY)
         res = service.cse().list(q=query, cx=GOOGLE_CSE_ID, num=10).execute()
         return [item["snippet"] + " " + item["link"] for item in res.get("items", [])]
-    except Exception as e:
-        print(f"Google Search Error: {e}")
+    except Exception:
+        logger.exception("Google search failed; continuing with AI-only results")
         return []
 
 
 def ai_find_song_usage(song_title, artist):
-    """Uses AI first, then integrates results from Google Search."""
-    print(f"🤖 Searching for movies and TV shows featuring '{song_title}' by {artist}...")
+    """Uses AI first, then integrates results from Google Search.
+
+    Returns the merged results and how many Google results were used.
+    """
+    logger.info("Searching for movies and TV shows featuring '%s' by %s", song_title, artist)
 
     # Step 1: AI-only search
     ai_prompt = (
@@ -48,15 +79,15 @@ def ai_find_song_usage(song_title, artist):
 
     client = openai.OpenAI(api_key=OPENAI_API_KEY)
     ai_response = client.chat.completions.create(
-        model="gpt-4",
+        model=OPENAI_MODEL,
         messages=[{"role": "system", "content": ai_prompt}],
-        temperature=0.5
     )
     ai_results = ai_response.choices[0].message.content if ai_response else ""
 
     # Step 2: Perform Google Search
     search_query = f"Where was the song '{song_title}' by {artist} used in movies and TV shows?"
     search_results = google_search(search_query)
+    logger.info("Google search returned %d results", len(search_results))
 
     # Step 3: Merge AI and Google Search Data
     merge_prompt = (
@@ -71,15 +102,80 @@ def ai_find_song_usage(song_title, artist):
     )
 
     merge_response = client.chat.completions.create(
-        model="gpt-4",
+        model=OPENAI_MODEL,
         messages=[{"role": "system", "content": merge_prompt}],
-        temperature=0.5
     )
 
     # Step 4: Return Merged AI Results
     final_results = merge_response.choices[0].message.content if merge_response else "❌ AI request failed."
 
-    return final_results
+    return final_results, len(search_results)
+
+
+def acr_identify(audio_bytes):
+    """Identifies a recorded clip with ACRCloud. Returns {song_title, artist} or None."""
+    http_method = "POST"
+    http_uri = "/v1/identify"
+    data_type = "audio"
+    signature_version = "1"
+    timestamp = str(int(time.time()))
+
+    string_to_sign = "\n".join(
+        [http_method, http_uri, ACR_CLOUD_ACCESS_KEY, data_type, signature_version, timestamp]
+    )
+    signature = base64.b64encode(
+        hmac.new(ACR_CLOUD_ACCESS_SECRET.encode(), string_to_sign.encode(), hashlib.sha1).digest()
+    ).decode()
+
+    response = requests.post(
+        f"https://{ACR_CLOUD_HOST}{http_uri}",
+        data={
+            "access_key": ACR_CLOUD_ACCESS_KEY,
+            "data_type": data_type,
+            "signature_version": signature_version,
+            "signature": signature,
+            "sample_bytes": str(len(audio_bytes)),
+            "timestamp": timestamp,
+        },
+        files={"sample": ("audio.wav", audio_bytes, "audio/wav")},
+        timeout=20,
+    )
+    result = response.json()
+
+    music = (result.get("metadata") or {}).get("music") or []
+    if not music:
+        logger.info("ACRCloud found no match: %s", result.get("status"))
+        return None
+
+    first_match = music[0]
+    title = (first_match.get("title") or "").replace('"', "")
+    artists = first_match.get("artists") or [{}]
+    return {
+        "song_title": title or "Unknown Title",
+        "artist": artists[0].get("name") or "Unknown Artist",
+    }
+
+
+@app.route('/recognize-song', methods=['POST'])
+def recognize_song():
+    """API endpoint that receives a recorded clip and identifies the song.
+
+    Keeps the ACRCloud credentials on the server instead of in the browser.
+    """
+    try:
+        sample = request.files.get("sample")
+        if sample is None:
+            return jsonify({"status": "error", "message": "Missing audio sample"}), 400
+
+        song = acr_identify(sample.read())
+        if song is None:
+            return jsonify({"status": "not_found"})
+
+        return jsonify({"status": "success", **song})
+
+    except Exception:
+        logger.exception("Song recognition failed")
+        return jsonify({"status": "error", "message": "Song recognition failed. Please try again."}), 500
 
 
 @app.route('/find-that-soundtrack', methods=['POST'])
@@ -93,17 +189,20 @@ def identify_song():
         if not song_title or not artist:
             return jsonify({"status": "error", "message": "Missing song_title or artist in request body"}), 400
 
-        soundtrack_info = ai_find_song_usage(song_title, artist)
+        soundtrack_info, google_results = ai_find_song_usage(song_title, artist)
 
         return jsonify({
             "status": "success",
             "song": song_title,
             "artist": artist,
-            "soundtrack": soundtrack_info
+            "soundtrack": soundtrack_info,
+            "google_results": google_results,
         })
 
-    except Exception as e:
-        return jsonify({"status": "error", "message": str(e)}), 500
+    except Exception:
+        # Full details go to the server logs; visitors get a generic message.
+        logger.exception("Soundtrack search failed")
+        return jsonify({"status": "error", "message": "Something went wrong while searching. Please try again."}), 500
 
 
 if __name__ == "__main__":
