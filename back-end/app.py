@@ -6,6 +6,7 @@ import logging
 import os
 import time
 
+import anthropic
 import boto3
 import requests
 from dotenv import load_dotenv
@@ -27,10 +28,16 @@ BEDROCK_REGION = "us-east-1"
 CLAUDE_MODEL_ID = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
 bedrock = boto3.client("bedrock-runtime", region_name=BEDROCK_REGION)
 
+# Web search runs on Anthropic's API (Claude's web search tool isn't available on Bedrock).
+# Reads ANTHROPIC_API_KEY. Web search costs $10 per 1,000 searches plus tokens.
+WEB_SEARCH_MODEL = "claude-haiku-5-5"
+WEB_SEARCH_MAX_USES = 3
+anthropic_client = anthropic.Anthropic()
+
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("soundtrack_finder")
 
-for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "GOOGLE_CSE_API_KEY", "GOOGLE_CSE_ID",
+for name in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "ANTHROPIC_API_KEY",
              "ACR_CLOUD_ACCESS_KEY", "ACR_CLOUD_ACCESS_SECRET", "ACR_CLOUD_HOST"):
     if not os.getenv(name):
         logger.warning("Environment variable %s is not set", name)
@@ -82,10 +89,65 @@ def ask_claude(prompt):
     return "".join(block["text"] for block in body["content"] if block["type"] == "text")
 
 
-def ai_find_song_usage(song_title, artist):
-    """Uses AI first, then integrates results from Google Search.
+def web_search_soundtrack(song_title, artist, ai_results):
+    """Has Claude search the web to check and extend the AI-only list.
 
-    Returns the merged results and how many Google results were used.
+    Returns the final list and how many web searches were run.
+    """
+    prompt = (
+        f"Find the movies and TV shows where the song '{song_title}' by {artist} was used in the soundtrack. "
+        "Search the web (soundtrack sites such as Tunefind, IMDb and WhatSong are good sources). "
+        "Here is a draft list from memory; keep entries the search confirms, fix wrong years or episodes, "
+        "drop entries you can't confirm, and add placements you find:\n"
+        f"{ai_results}\n\n"
+        "Format the output strictly as follows:\n"
+        "Movies:\nTitle (Year)\n\n"
+        "TV Shows:\nTitle, SXXEXX (Year)\n"
+        "DO NOT use numbers or any decorators (periods, dots, hyphens, etc.) at the beginning of each result. "
+        "Respond with only the list, with no introduction, notes or closing remarks."
+    )
+    messages = [{"role": "user", "content": prompt}]
+    tools = [{"type": "web_search_20260318", "name": "web_search", "max_uses": WEB_SEARCH_MAX_USES}]
+    request = dict(
+        model=WEB_SEARCH_MODEL,
+        max_tokens=16000,
+        output_config={"effort": "low"},
+        tools=tools,
+        messages=messages,
+    )
+
+    response = anthropic_client.messages.create(**request)
+
+    # A long server-side search turn can pause; send it back unchanged so the server resumes.
+    container_id = None
+    for _ in range(5):
+        if response.stop_reason != "pause_turn":
+            break
+        if getattr(response, "container", None):
+            container_id = response.container.id
+        messages.append({"role": "assistant", "content": response.content})
+        extra = {"container": container_id} if container_id else {}
+        response = anthropic_client.messages.create(**request, **extra)
+
+    searches = response.usage.server_tool_use.web_search_requests if response.usage.server_tool_use else 0
+
+    if response.stop_reason in ("pause_turn", "refusal"):
+        logger.warning("Web search ended with stop_reason=%s; using the AI-only list", response.stop_reason)
+        return ai_results, searches
+
+    # Keep only the text written after the last search result (the final list),
+    # not any narration Claude wrote before or between searches.
+    blocks = response.content
+    last_result = max((i for i, b in enumerate(blocks) if b.type == "web_search_tool_result"), default=-1)
+    final_text = "".join(b.text for b in blocks[last_result + 1:] if b.type == "text").strip()
+
+    return (final_text or ai_results), searches
+
+
+def ai_find_song_usage(song_title, artist):
+    """Uses AI first, then checks and extends the list with Claude's web search.
+
+    Returns the final results and how many web searches were run.
     """
     logger.info("Searching for movies and TV shows featuring '%s' by %s", song_title, artist)
 
@@ -105,13 +167,19 @@ def ai_find_song_usage(song_title, artist):
 
     ai_results = ask_claude(ai_prompt)
 
-    # Google search is disabled: Google closed the Custom Search JSON API to new projects in
-    # January 2026 and shuts it down for everyone on January 1, 2027. Our project already gets
-    # 403 "This project does not have the access to Custom Search JSON API" even with the API
-    # enabled. Steps 2 and 3 are kept below so they can be re-enabled if the search is replaced
-    # with another web search service (e.g. Brave Search or SerpApi); google_search() would
-    # need to call that service instead.
-    return ai_results, 0
+    # Step 2: Check and extend the list with Claude's web search (Anthropic API).
+    try:
+        return web_search_soundtrack(song_title, artist, ai_results)
+    except Exception as e:
+        # Any failure (missing key, no credits, API error) falls back to the AI-only list.
+        logger.error("Web search failed (%s: %s); using the AI-only list", type(e).__name__, str(e)[:300])
+        return ai_results, 0
+
+    # Google search is disabled and replaced by Claude's web search above: Google closed the
+    # Custom Search JSON API to new projects in January 2026 and shuts it down for everyone on
+    # January 1, 2027. Our project already gets 403 "This project does not have the access to
+    # Custom Search JSON API" even with the API enabled. The old steps are kept below for
+    # reference in case another search service is wanted later.
 
     # # Step 2: Perform Google Search
     # search_query = f"Where was the song '{song_title}' by {artist} used in movies and TV shows?"
@@ -218,14 +286,14 @@ def identify_song():
         if not song_title or not artist:
             return jsonify({"status": "error", "message": "Missing song_title or artist in request body"}), 400
 
-        soundtrack_info, google_results = ai_find_song_usage(song_title, artist)
+        soundtrack_info, web_searches = ai_find_song_usage(song_title, artist)
 
         return jsonify({
             "status": "success",
             "song": song_title,
             "artist": artist,
             "soundtrack": soundtrack_info,
-            "google_results": google_results,
+            "web_searches": web_searches,
         })
 
     except Exception:

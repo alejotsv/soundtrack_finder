@@ -4,7 +4,7 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 ## 🚀 Features
 ✅ **Live Audio Recognition** – Uses ACRCloud API to identify songs from recorded audio.  
 ✅ **AI-Powered Search** – Utilizes Claude (via Amazon Bedrock) to find where the song was used in movies & TV shows.  
-✅ **Google-Enhanced Accuracy** – Integrates Google Search API to improve results (currently disabled, see below).  
+✅ **Web-Checked Results** – Claude searches the web to confirm and extend the list.  
 ✅ **Structured Results** – Displays movies (title & year) and TV shows (title, season, episode, year).  
 ✅ **Fully Web-Based** – No need to install anything, just visit the website!  
 
@@ -16,15 +16,15 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 1. The browser records about 10 seconds of audio and sends it to the backend (`POST /recognize-song`).
 2. The backend identifies the song with ACRCloud. The ACRCloud credentials stay on the server.
 3. The browser sends the song title and artist to `POST /find-that-soundtrack`.
-4. The backend asks Claude where the song was used, runs a Google Custom Search, and asks Claude to merge both into one list (skipped when Google returns nothing).
+4. The backend asks Claude (Haiku 4.5 on Bedrock) where the song was used, from memory.
+5. Claude (Haiku 5.5 on Anthropic's API) searches the web, up to 3 searches, to confirm, fix and extend that list. If the search fails (missing key, no credits, API error), the backend logs it and returns the memory-only list. The response's `web_searches` field shows how many searches ran.
 
-**The Google step (search and merge) is currently commented out.** Google closed the Custom Search JSON API to new projects in January 2026 and shuts it down for everyone on January 1, 2027; this project already gets a 403. Results come from Claude alone until the search is replaced with another web search service. The code is kept in `ai_find_song_usage()` in `back-end/app.py`.
-
-When enabled, if the Google search fails, the backend logs the error and continues with the AI-only results. The response's `google_results` field shows how many Google results were used (0 means the search failed or found nothing).
+The old Google Custom Search step is commented out in `ai_find_song_usage()`: Google closed that API to new projects in January 2026 and shuts it down on January 1, 2027.
 
 ## Model
 
-Both AI calls use Claude Haiku 4.5 on Amazon Bedrock (`us-east-1`), set in `CLAUDE_MODEL_ID` in `back-end/app.py`. It's the cheapest Claude model this AWS account can call. If AWS retires it, change that one constant.
+- **Memory step:** Claude Haiku 4.5 on Amazon Bedrock (`us-east-1`), `CLAUDE_MODEL_ID` in `back-end/app.py`. It's the cheapest Claude model this AWS account can call.
+- **Web search step:** Claude Haiku 5.5 on Anthropic's API, `WEB_SEARCH_MODEL` in `back-end/app.py`. Claude's web search tool isn't available on Bedrock. Web search costs $10 per 1,000 searches plus tokens, about 1–3 cents per question; it's billed to the Claude Console account that owns the API key (prepaid credits).
 
 ## Hosting and deployment
 
@@ -46,7 +46,8 @@ Backend (set in the Render web service):
 | Variable | Purpose |
 |---|---|
 | `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY` | Amazon Bedrock (the IAM user needs Bedrock invoke access) |
-| `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID` | Google Custom Search |
+| `ANTHROPIC_API_KEY` | Anthropic API, for Claude's web search |
+| `GOOGLE_CSE_API_KEY`, `GOOGLE_CSE_ID` | Google Custom Search (unused while that step is commented out) |
 | `ACR_CLOUD_ACCESS_KEY`, `ACR_CLOUD_ACCESS_SECRET`, `ACR_CLOUD_HOST` | ACRCloud song recognition |
 | `FLASK_ENV` | Set to `development` locally to allow CORS from `http://localhost:5173` |
 
