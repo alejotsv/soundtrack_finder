@@ -105,32 +105,40 @@ def ai_find_song_usage(song_title, artist):
 
     ai_results = ask_claude(ai_prompt)
 
-    # Step 2: Perform Google Search
-    search_query = f"Where was the song '{song_title}' by {artist} used in movies and TV shows?"
-    search_results = google_search(search_query)
-    logger.info("Google search returned %d results", len(search_results))
+    # Google search is disabled: Google closed the Custom Search JSON API to new projects in
+    # January 2026 and shuts it down for everyone on January 1, 2027. Our project already gets
+    # 403 "This project does not have the access to Custom Search JSON API" even with the API
+    # enabled. Steps 2 and 3 are kept below so they can be re-enabled if the search is replaced
+    # with another web search service (e.g. Brave Search or SerpApi); google_search() would
+    # need to call that service instead.
+    return ai_results, 0
 
-    # Without Google results there is nothing to merge; use the AI-only list.
-    if not search_results:
-        return ai_results, 0
-
-    # Step 3: Merge AI and Google Search Data
-    merge_prompt = (
-        f"Here are AI-generated results listing movies and TV shows where the song '{song_title}' by {artist} was used: \n"
-        f"{ai_results}\n"
-        "Below are additional search results from Google. Merge these with the AI-generated results, ensuring no duplicates. "
-        "If the same title appears in both, keep the one with the most details. "
-        "Ensure that all titles match actual soundtrack placements and are formatted consistently as follows:\n"
-        "Movies:\nTitle (Year)\n"
-        "TV Shows:\nTitle, SXXEXX (Year)\n"
-        f"Google search results:\n{search_results}\n"
-        "Respond with only the merged list, with no introduction or closing remarks."
-    )
-
-    # Step 4: Return Merged AI Results
-    final_results = ask_claude(merge_prompt)
-
-    return final_results, len(search_results)
+    # # Step 2: Perform Google Search
+    # search_query = f"Where was the song '{song_title}' by {artist} used in movies and TV shows?"
+    # search_results = google_search(search_query)
+    # logger.info("Google search returned %d results", len(search_results))
+    #
+    # # Without Google results there is nothing to merge; use the AI-only list.
+    # if not search_results:
+    #     return ai_results, 0
+    #
+    # # Step 3: Merge AI and Google Search Data
+    # merge_prompt = (
+    #     f"Here are AI-generated results listing movies and TV shows where the song '{song_title}' by {artist} was used: \n"
+    #     f"{ai_results}\n"
+    #     "Below are additional search results from Google. Merge these with the AI-generated results, ensuring no duplicates. "
+    #     "If the same title appears in both, keep the one with the most details. "
+    #     "Ensure that all titles match actual soundtrack placements and are formatted consistently as follows:\n"
+    #     "Movies:\nTitle (Year)\n"
+    #     "TV Shows:\nTitle, SXXEXX (Year)\n"
+    #     f"Google search results:\n{search_results}\n"
+    #     "Respond with only the merged list, with no introduction or closing remarks."
+    # )
+    #
+    # # Step 4: Return Merged AI Results
+    # final_results = ask_claude(merge_prompt)
+    #
+    # return final_results, len(search_results)
 
 
 def acr_identify(audio_bytes):

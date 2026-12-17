@@ -4,7 +4,7 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 ## 🚀 Features
 ✅ **Live Audio Recognition** – Uses ACRCloud API to identify songs from recorded audio.  
 ✅ **AI-Powered Search** – Utilizes Claude (via Amazon Bedrock) to find where the song was used in movies & TV shows.  
-✅ **Google-Enhanced Accuracy** – Integrates Google Search API to improve results.  
+✅ **Google-Enhanced Accuracy** – Integrates Google Search API to improve results (currently disabled, see below).  
 ✅ **Structured Results** – Displays movies (title & year) and TV shows (title, season, episode, year).  
 ✅ **Fully Web-Based** – No need to install anything, just visit the website!  
 
@@ -18,7 +18,9 @@ An AI-powered web application that identifies songs and finds the movies and TV 
 3. The browser sends the song title and artist to `POST /find-that-soundtrack`.
 4. The backend asks Claude where the song was used, runs a Google Custom Search, and asks Claude to merge both into one list (skipped when Google returns nothing).
 
-If the Google search fails, the backend logs the error and continues with the AI-only results. The response's `google_results` field shows how many Google results were used (0 means the search failed or found nothing).
+**The Google step (search and merge) is currently commented out.** Google closed the Custom Search JSON API to new projects in January 2026 and shuts it down for everyone on January 1, 2027; this project already gets a 403. Results come from Claude alone until the search is replaced with another web search service. The code is kept in `ai_find_song_usage()` in `back-end/app.py`.
+
+When enabled, if the Google search fails, the backend logs the error and continues with the AI-only results. The response's `google_results` field shows how many Google results were used (0 means the search failed or found nothing).
 
 ## Model
 
