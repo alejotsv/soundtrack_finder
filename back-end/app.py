@@ -12,6 +12,7 @@ from dotenv import load_dotenv
 from flask import Flask, request, jsonify
 from flask_cors import CORS
 from googleapiclient.discovery import build
+from googleapiclient.errors import HttpError
 
 # Load environment variables from .env
 load_dotenv()
@@ -54,8 +55,13 @@ def google_search(query):
         service = build("customsearch", "v1", developerKey=GOOGLE_CSE_API_KEY)
         res = service.cse().list(q=query, cx=GOOGLE_CSE_ID, num=10).execute()
         return [item["snippet"] + " " + item["link"] for item in res.get("items", [])]
-    except Exception:
-        logger.exception("Google search failed; continuing with AI-only results")
+    except HttpError as e:
+        # Log Google's reason only: the error's URL contains the API key.
+        logger.error("Google search failed (HTTP %s: %s); continuing with AI-only results",
+                     e.resp.status, e._get_reason())
+        return []
+    except Exception as e:
+        logger.error("Google search failed (%s); continuing with AI-only results", type(e).__name__)
         return []
 
 
